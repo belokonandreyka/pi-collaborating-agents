@@ -27,7 +27,7 @@ Actions:
 - `session` — resolve one subagent run/session record
 - `tail` — read a concise transcript tail for one subagent run/session (delta-friendly via `sinceOffset` / `nextOffset`; hard 3 KB payload cap; `mode: "status"` for a cheap status-only response)
 - `send` — direct message to one peer (`to`, `message`, optional `replyTo`, optional `urgent`)
-- `broadcast` — message all peers (`message`, optional `urgent`)
+- `broadcast` — message the peers of your own team: your coordinator and the agents spawned under it (`message`, optional `urgent`). Agents of other projects on the same machine do not receive it. `scope: "machine"` sends a notice to every agent on the machine; use it only for something that concerns the whole machine, such as a build lock
 - `feed` — recent global message log (`limit`, default 20, max 400)
 - `thread` — DM history with one peer (`to`, optional `limit`)
 - `reserve` — reserve write/edit targets (`paths`, optional `reason`)
@@ -305,7 +305,7 @@ Agent naming:
 ## Failure handling
 
 - `send`: fails if target is inactive, self-targeted, or message is empty
-- `broadcast`: fails when no active recipients or message is empty
+- `broadcast`: fails when the message is empty or nobody else is active in your team (or on the machine, with `scope: "machine"`)
 - `thread`: requires `to`
 - `reserve`: requires non-empty `paths`
 - `release`: if `paths` provided, must contain valid entries

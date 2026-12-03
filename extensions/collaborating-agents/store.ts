@@ -4,6 +4,7 @@ import { join, normalize } from "node:path";
 import type {
   AgentRegistration,
   AgentRole,
+  BroadcastScope,
   Dirs,
   FileReservation,
   InboxMessage,
@@ -85,6 +86,7 @@ function isValidRegistration(reg: unknown): reg is AgentRegistration {
     (Array.isArray(r.reservations) && r.reservations.every((item) => isValidReservation(item)));
 
   const roleValid = typeof r.role === "undefined" || isValidRole(r.role);
+  const teamValid = typeof r.team === "undefined" || typeof r.team === "string";
 
   return (
     typeof r.name === "string" &&
@@ -95,6 +97,7 @@ function isValidRegistration(reg: unknown): reg is AgentRegistration {
     typeof r.startedAt === "string" &&
     typeof r.lastSeenAt === "string" &&
     roleValid &&
+    teamValid &&
     reservationsValid
   );
 }
@@ -694,6 +697,20 @@ export function listActiveAgents(dirs: Dirs, excludeAgentName?: string): AgentRe
   return agents;
 }
 
+/**
+ * The team a registration belongs to. A registration written before teams existed has
+ * none: a top-level session then counts as its own team, a subagent as unknown.
+ */
+export function teamOf(agent: AgentRegistration): string | undefined {
+  if (agent.team) return agent.team;
+  return agent.role === "subagent" ? undefined : agent.name;
+}
+
+/** Active agents of one team. `excludeAgentName` drops the caller itself. */
+export function listTeamAgents(dirs: Dirs, team: string, excludeAgentName?: string): AgentRegistration[] {
+  return listActiveAgents(dirs, excludeAgentName).filter((agent) => teamOf(agent) === team);
+}
+
 export function getAgentByName(dirs: Dirs, name: string): AgentRegistration | undefined {
   return listActiveAgents(dirs).find((a) => a.name === name);
 }
@@ -1005,12 +1022,28 @@ export function sendBroadcast(
   from: string,
   text: string,
   urgent: boolean = false,
-): { ok: true; delivered: string[]; failed: string[] } | { ok: false; error: string } {
+  options: { scope?: BroadcastScope; team?: string } = {},
+): { ok: true; delivered: string[]; failed: string[]; scope: BroadcastScope } | { ok: false; error: string } {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, error: "Message is empty" };
 
-  const recipients = listActiveAgents(dirs, from).map((a) => a.name);
-  if (recipients.length === 0) return { ok: false, error: "No active recipients" };
+  const scope: BroadcastScope = options.scope === "machine" ? "machine" : "team";
+  const everyone = listActiveAgents(dirs);
+  const self = everyone.find((agent) => agent.name === from);
+  const fromTeam = options.team ?? (self ? teamOf(self) : undefined) ?? from;
+  const recipients = everyone
+    .filter((agent) => agent.name !== from)
+    .filter((agent) => scope === "machine" || teamOf(agent) === fromTeam)
+    .map((a) => a.name);
+  if (recipients.length === 0) {
+    return {
+      ok: false,
+      error:
+        scope === "machine"
+          ? "No active recipients"
+          : "No active recipients in your team. A broadcast reaches your own team only; pass scope: \"machine\" for a notice to every agent on this machine.",
+    };
+  }
 
   const id = randomUUID();
   const timestamp = new Date().toISOString();
@@ -1027,6 +1060,8 @@ export function sendBroadcast(
         kind: "broadcast",
         timestamp,
         urgent,
+        scope,
+        fromTeam,
       };
       enqueueInboxMessage(dirs, target, message);
       delivered.push(target);
@@ -1044,7 +1079,9 @@ export function sendBroadcast(
     timestamp,
     urgent,
     recipients,
+    scope,
+    fromTeam,
   });
 
-  return { ok: true, delivered, failed };
+  return { ok: true, delivered, failed, scope };
 }

@@ -2,6 +2,13 @@ import type * as fs from "node:fs";
 
 export type DeliveryKind = "direct" | "broadcast";
 
+/**
+ * How far a broadcast reaches. `team` (the default) is the sender's coordinator and every
+ * agent spawned under it; `machine` is every agent on the bus, for notices that concern
+ * the whole machine (a build lock, say).
+ */
+export type BroadcastScope = "team" | "machine";
+
 export interface FileReservation {
   pattern: string;
   reason?: string;
@@ -20,6 +27,12 @@ export interface AgentRegistration {
   startedAt: string;
   lastSeenAt: string;
   role?: AgentRole;
+  /**
+   * The team this agent belongs to: the name of the top-level session it descends from.
+   * Several projects share one bus per Pi profile, so broadcasts and the peer count are
+   * scoped by this.
+   */
+  team?: string;
   reservations?: FileReservation[];
 }
 
@@ -32,6 +45,10 @@ export interface InboxMessage {
   timestamp: string;
   urgent?: boolean;
   replyTo?: string | null;
+  /** Broadcasts only: set when the message went to every agent on the bus. */
+  scope?: BroadcastScope;
+  /** Broadcasts only: the sender's team, so a recipient can tell a foreign notice. */
+  fromTeam?: string;
 }
 
 export interface MessageLogEvent {
@@ -44,6 +61,8 @@ export interface MessageLogEvent {
   urgent?: boolean;
   recipients?: string[];
   replyTo?: string | null;
+  scope?: BroadcastScope;
+  fromTeam?: string;
 }
 
 export interface ReservationConflict {

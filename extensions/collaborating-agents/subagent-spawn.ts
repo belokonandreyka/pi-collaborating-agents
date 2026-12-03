@@ -5,8 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getDefaultSubagentType } from "./subagent-types.js";
-import { resolveDirs } from "./paths.js";
-import { listActiveAgents } from "./store.js";
+import { resolveDirs, resolveTeam, TEAM_ENV } from "./paths.js";
+import { listActiveAgents, teamOf } from "./store.js";
 import { routeModel } from "./model-route.js";
 import type { SubagentLaunchMode, SubagentTypeConfig } from "./types.js";
 import {
@@ -70,6 +70,8 @@ export interface SpawnResult {
     PI_CODING_AGENT_DIR?: string;
     /** The parent's collaboration bus, pinned so a child in another profile still shares it. */
     COLLABORATING_AGENTS_DIR: string;
+    /** The spawning session's team; absent on records written before teams existed. */
+    COLLABORATING_AGENTS_TEAM?: string;
   };
   launchDelayMs?: number;
   resolvedModel?: string;
@@ -712,9 +714,11 @@ export function buildStartupSnapshot(childName: string, peers: SnapshotPeer[]): 
   );
 }
 
-function listPeersForSnapshot(): SnapshotPeer[] {
+function listPeersForSnapshot(team?: string): SnapshotPeer[] {
   try {
-    return listActiveAgents(resolveDirs()).map((p) => ({ name: p.name, role: p.role, model: p.model }));
+    return listActiveAgents(resolveDirs())
+      .filter((p) => !team || teamOf(p) === team)
+      .map((p) => ({ name: p.name, role: p.role, model: p.model }));
   } catch {
     return [];
   }
@@ -2048,7 +2052,7 @@ export async function runSpawnTask(
   // ask for (agent_message status + list): each was a full request of its own,
   // ~10k such requests in four weeks of one profile.
   const parentContextHeader = options.parentAgentName
-    ? `Parent agent: ${options.parentAgentName}\n\n${buildStartupSnapshot(childName, listPeersForSnapshot())}\n\n`
+    ? `Parent agent: ${options.parentAgentName}\n\n${buildStartupSnapshot(childName, listPeersForSnapshot(resolveTeam(options.parentAgentName)))}\n\n`
     : "";
 
   // Keep the task prompt payload user-controlled (type instructions come from TOML
@@ -2058,11 +2062,14 @@ export async function runSpawnTask(
   // The child must talk on the parent's bus even when it runs in a different Pi
   // profile, where the default would resolve to that profile's own directory.
   const collabDir = resolveDirs().base;
+  // The child joins the spawning session's team, so team broadcasts reach it wherever its cwd is.
+  const team = options.parentAgentName ? resolveTeam(options.parentAgentName) : process.env[TEAM_ENV]?.trim();
   const env = {
     ...process.env,
     PI_AGENT_NAME: childName,
     PI_COLLAB_SUBAGENT_DEPTH: String(options.recursionDepth + 1),
     COLLABORATING_AGENTS_DIR: collabDir,
+    ...(team ? { [TEAM_ENV]: team } : {}),
     ...(childAgentDir ? { PI_CODING_AGENT_DIR: childAgentDir } : {}),
   };
 
@@ -2110,6 +2117,7 @@ export async function runSpawnTask(
       PI_AGENT_NAME: childName,
       PI_COLLAB_SUBAGENT_DEPTH: String(options.recursionDepth + 1),
       COLLABORATING_AGENTS_DIR: collabDir,
+      ...(team ? { COLLABORATING_AGENTS_TEAM: team } : {}),
       ...(childAgentDir ? { PI_CODING_AGENT_DIR: childAgentDir } : {}),
     },
     launchDelayMs,
@@ -2136,6 +2144,9 @@ export async function runSpawnTask(
       // profile, the child would otherwise resolve that profile's own empty bus and
       // neither side could message the other (2026-09-09, browser-verify child).
       COLLABORATING_AGENTS_DIR: result.launchEnv.COLLABORATING_AGENTS_DIR,
+      ...(result.launchEnv.COLLABORATING_AGENTS_TEAM
+        ? { [TEAM_ENV]: result.launchEnv.COLLABORATING_AGENTS_TEAM }
+        : {}),
       ...(result.launchEnv.PI_CODING_AGENT_DIR
         ? { PI_CODING_AGENT_DIR: result.launchEnv.PI_CODING_AGENT_DIR }
         : {}),

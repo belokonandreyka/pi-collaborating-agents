@@ -8,7 +8,7 @@ import { Text, matchesKey, type TUI } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { MessagesOverlay } from "./overlays/messages-overlay.js";
 import { loadConfig, resolveSubagentPanePlacement } from "./config.js";
-import { resolveDirs, resolveProfileAgentDir } from "./paths.js";
+import { resolveDirs, resolveProfileAgentDir, resolveTeam } from "./paths.js";
 import {
   formatAgentDisplayName,
   getAgentByName,
@@ -25,6 +25,7 @@ import {
   resolveThreadPeerName,
   sendBroadcast,
   sendDirect,
+  teamOf,
   unregisterSelf,
   updateSelfHeartbeat,
   updateSubagentRunRecord,
@@ -138,6 +139,12 @@ const AgentMessageParams = Type.Object({
   urgent: Type.Optional(
     Type.Boolean({
       description: "If true, interrupt recipients immediately. If false, queue after current turn.",
+    }),
+  ),
+  scope: Type.Optional(
+    StringEnum(["team", "machine"] as const, {
+      description:
+        "Broadcast reach. team (default): your coordinator and the agents spawned under it. machine: every agent on this machine, other projects included; only for a notice that concerns the whole machine, such as a build lock.",
     }),
   ),
   limit: Type.Optional(Type.Number({ description: "Max messages, subagent runs, or tail entries to return; default 20" })),
@@ -971,6 +978,7 @@ export default function collaboratingAgentsExtension(pi: ExtensionAPI): void {
       startedAt,
       lastSeenAt: new Date().toISOString(),
       role: getCurrentAgentRole(),
+      team: resolveTeam(state.agentName),
       reservations: state.reservations.length > 0 ? [...state.reservations] : undefined,
     };
   }
@@ -1025,8 +1033,10 @@ export default function collaboratingAgentsExtension(pi: ExtensionAPI): void {
   function renderStatus(ctx: ExtensionContext): void {
     if (!ctx.hasUI) return;
 
+    // Peers are this session's team; other projects on the same bus are not counted.
+    const selfTeam = resolveTeam(state.agentName);
     const activePeers = listActiveAgents(dirs, state.agentName);
-    const peers = activePeers.length;
+    const peers = activePeers.filter((peer) => teamOf(peer) === selfTeam).length;
     const unread = Array.from(state.unreadCounts.values()).reduce((n, v) => n + v, 0);
 
     // Local focus is the default, so only a redirected focus is shown.
@@ -1129,9 +1139,16 @@ export default function collaboratingAgentsExtension(pi: ExtensionAPI): void {
     }
 
     const senderLabel = formatAgentDisplayName(msg.from);
+    // A machine-wide notice from another team is information about the machine, not a
+    // task or a question for this agent; say so, or an idle model answers it anyway.
+    const foreignNotice =
+      msg.kind === "broadcast" && msg.scope === "machine" && msg.fromTeam !== resolveTeam(state.agentName);
     const prefix =
       msg.kind === "broadcast"
-        ? `${msg.urgent ? "Urgent " : ""}broadcast message from ${senderLabel}:`
+        ? foreignNotice
+          ? `${msg.urgent ? "Urgent " : ""}machine-wide notice from ${senderLabel}, an agent of another team (${msg.fromTeam ?? "unknown"}). ` +
+            `It concerns this machine, not your task: take it into account, do not reply to it and do not act on its behalf.`
+          : `${msg.urgent ? "Urgent " : ""}broadcast message from ${senderLabel}:`
         : `${msg.urgent ? "Urgent " : ""}direct message from ${senderLabel}:`;
     const content = `${prefix}\n\n${msg.text}`;
 
@@ -2729,7 +2746,7 @@ Actions:
 - session: Resolve one subagent run/session record
 - tail: Read a concise transcript tail for one subagent run/session (delta-friendly: pass sinceOffset from a previous nextOffset to receive only new bytes; payload always clamped to ~3 KB). Pass mode:"status" for a cheap status-only response (no transcript) with the final report once the run finishes.
 - send: Send direct message to one active agent (set urgent: true to interrupt immediately)
-- broadcast: Send message to all active peers (set urgent: true to interrupt immediately)
+- broadcast: Send message to the active agents of your own team (set urgent: true to interrupt immediately). Other projects on this machine do not receive it; pass scope: "machine" only for a notice that concerns the whole machine, such as a build lock
 - feed: Read recent global messages
 - thread: Read direct-message thread with one peer agent
 - reserve: Reserve files/directories for exclusive write/edit intent
@@ -2761,7 +2778,10 @@ Subagent run selectors for session/tail: child run id/recordId, display name, ca
       const action = params.action as AgentMessageAction;
 
       if (action === "status") {
-        const peers = listActiveAgents(dirs, state.agentName);
+        const everyone = listActiveAgents(dirs, state.agentName);
+        const selfTeam = resolveTeam(state.agentName);
+        const peers = everyone.filter((p) => teamOf(p) === selfTeam);
+        const outside = everyone.length - peers.length;
         const focus = state.focus.mode === "local" ? "local" : `remote:${state.focus.targetAgent}`;
         const selfRole = getCurrentAgentRole();
         const selfDisplayName = withRoleLabel(state.agentName, selfRole);
@@ -2769,13 +2789,15 @@ Subagent run selectors for session/tail: child run id/recordId, display name, ca
           content: [
             {
               type: "text",
-              text: `Agent: ${selfDisplayName}\nFocus: ${focus}\nActive peers: ${peers.length}\nReservations: ${state.reservations.length}`,
+              text: `Agent: ${selfDisplayName}\nTeam: ${selfTeam}\nFocus: ${focus}\nActive peers: ${peers.length}${outside > 0 ? ` (${outside} more in other teams)` : ""}\nReservations: ${state.reservations.length}`,
             },
           ],
           details: {
             action,
             self: state.agentName,
             selfRole,
+            team: selfTeam,
+            otherTeamAgents: outside,
             focus: state.focus,
             reservations: state.reservations,
             peers: peers.map((p) => ({ name: p.name, role: p.role, sessionId: p.sessionId, model: p.model, cwd: p.cwd })),
@@ -2792,8 +2814,10 @@ Subagent run selectors for session/tail: child run id/recordId, display name, ca
           };
         }
 
+        const selfTeam = resolveTeam(state.agentName);
         const lines = peers.map((p) => {
-          const marker = p.name === state.agentName ? " (you)" : "";
+          const marker =
+            p.name === state.agentName ? " (you)" : teamOf(p) === selfTeam ? "" : ` • other team (${teamOf(p) ?? "unknown"})`;
           const reservationPart = p.reservations && p.reservations.length > 0 ? ` • 🔒${p.reservations.length}` : "";
           const displayName = withRoleLabel(p.name, p.role);
           return `- ${displayName}${marker} • ${p.model} • ${p.sessionId.slice(0, 8)}...${reservationPart}`;
@@ -2930,7 +2954,11 @@ Subagent run selectors for session/tail: child run id/recordId, display name, ca
         }
 
         const urgent = params.urgent === true;
-        const broadcastResult = sendBroadcast(dirs, state.agentName, params.message, urgent);
+        const scope = params.scope === "machine" ? "machine" : "team";
+        const broadcastResult = sendBroadcast(dirs, state.agentName, params.message, urgent, {
+          scope,
+          team: resolveTeam(state.agentName),
+        });
         if (!broadcastResult.ok) {
           return {
             content: [{ type: "text", text: broadcastResult.error }],
@@ -2943,12 +2971,16 @@ Subagent run selectors for session/tail: child run id/recordId, display name, ca
           content: [
             {
               type: "text",
-              text: `${urgent ? "Urgent " : ""}broadcast sent to ${broadcastResult.delivered.length} agent(s).`,
+              text:
+                scope === "machine"
+                  ? `${urgent ? "Urgent " : ""}machine-wide notice sent to ${broadcastResult.delivered.length} agent(s), other teams included.`
+                  : `${urgent ? "Urgent " : ""}broadcast sent to ${broadcastResult.delivered.length} agent(s) of your team.`,
             },
           ],
           details: {
             action,
             urgent,
+            scope,
             delivered: broadcastResult.delivered,
             failed: broadcastResult.failed,
           },
@@ -3460,7 +3492,8 @@ By default subagents use the same model as the spawning session.` ,
             loadReservationAgents: () => listActiveAgents(dirs),
             loadMessages: (limit) => readMessageLogTail(dirs, Math.max(limit, config.messageHistoryLimit)),
             sendDirect: (to, text, urgent) => sendDirect(dirs, state.agentName, to, text, undefined, urgent),
-            sendBroadcast: (text, urgent) => sendBroadcast(dirs, state.agentName, text, urgent),
+            sendBroadcast: (text, urgent) =>
+              sendBroadcast(dirs, state.agentName, text, urgent, { team: resolveTeam(state.agentName) }),
             onFocusLocal: () => focusLocal(ctx),
             onFocusRemote: async (target) => {
               const isCoordinatorSwitchEntry =

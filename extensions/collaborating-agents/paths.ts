@@ -55,3 +55,14 @@ export function resolveDirs(): Dirs {
     runs: join(base, "runs"),
   };
 }
+
+/** Carries the team from a session to every agent it spawns, at any depth. */
+export const TEAM_ENV = "COLLABORATING_AGENTS_TEAM";
+
+/**
+ * The team this process belongs to. A spawned agent inherits it through `TEAM_ENV`;
+ * a top-level session starts its own team under its agent name.
+ */
+export function resolveTeam(selfAgentName: string): string {
+  return process.env[TEAM_ENV]?.trim() || selfAgentName;
+}

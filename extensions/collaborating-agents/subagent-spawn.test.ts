@@ -955,6 +955,31 @@ describe("subagent spawn", () => {
         COLLABORATING_AGENTS_DIR: inherited.launchEnv.COLLABORATING_AGENTS_DIR,
       });
       expect(inherited.launchEnv.COLLABORATING_AGENTS_DIR).toBe(path.join("/tmp/pi-parent", "collaborating-agents"));
+
+      // A top-level session starts the team under its own name; a spawned one passes on the team it was given.
+      const previousTeam = process.env.COLLABORATING_AGENTS_TEAM;
+      try {
+        delete process.env.COLLABORATING_AGENTS_TEAM;
+        const fromLead = await runSpawnTask(
+          tempDir,
+          { agent: "worker", task: "noop" },
+          agentDef,
+          { index: 2, runId: "team1", recursionDepth: 0, parentAgentName: "Lead" },
+        );
+        expect(fromLead.launchEnv.COLLABORATING_AGENTS_TEAM).toBe("Lead");
+
+        process.env.COLLABORATING_AGENTS_TEAM = "Lead";
+        const fromWorker = await runSpawnTask(
+          tempDir,
+          { agent: "worker", task: "noop" },
+          agentDef,
+          { index: 3, runId: "team2", recursionDepth: 1, parentAgentName: "worker-1" },
+        );
+        expect(fromWorker.launchEnv.COLLABORATING_AGENTS_TEAM).toBe("Lead");
+      } finally {
+        if (previousTeam === undefined) delete process.env.COLLABORATING_AGENTS_TEAM;
+        else process.env.COLLABORATING_AGENTS_TEAM = previousTeam;
+      }
     } finally {
       delete process.env.TEST_ENV_FILE;
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

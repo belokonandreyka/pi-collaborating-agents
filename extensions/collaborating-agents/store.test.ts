@@ -792,11 +792,69 @@ describe("store messaging", () => {
     expect(events[0]?.to).toBe("reviewer-ba15-SunnyBreeze");
   });
 
+  test("sendBroadcast reaches the sender's team only", () => {
+    const dirs = makeDirs("collab-store-broadcast-team");
+
+    writeRegistration(dirs, { ...makeRegistration("Lead"), role: "orchestrator", team: "Lead" });
+    // A worker in a review worktree: another cwd, same team.
+    writeRegistration(dirs, { ...makeRegistration("worker-1"), role: "subagent", team: "Lead", cwd: "/tmp/review" });
+    writeRegistration(dirs, { ...makeRegistration("OtherLead"), role: "orchestrator", team: "OtherLead" });
+    writeRegistration(dirs, { ...makeRegistration("other-worker"), role: "subagent", team: "OtherLead" });
+    // Sessions started before teams existed: a top-level one is its own team, a subagent has none.
+    writeRegistration(dirs, { ...makeRegistration("LegacyLead"), role: "orchestrator" });
+    writeRegistration(dirs, { ...makeRegistration("legacy-worker"), role: "subagent" });
+
+    const fromWorker = sendBroadcast(dirs, "worker-1", "shared build is ready");
+    if (!fromWorker.ok) throw new Error(fromWorker.error);
+    expect(fromWorker.scope).toBe("team");
+    expect(fromWorker.delivered).toEqual(["Lead"]);
+
+    const fromLead = sendBroadcast(dirs, "Lead", "stop and report");
+    if (!fromLead.ok) throw new Error(fromLead.error);
+    expect(fromLead.delivered).toEqual(["worker-1"]);
+
+    const events = readMessageLog(dirs);
+    expect(events.at(-1)?.scope).toBe("team");
+    expect(events.at(-1)?.fromTeam).toBe("Lead");
+  });
+
+  test("sendBroadcast with scope machine reaches every agent and marks the message", () => {
+    const dirs = makeDirs("collab-store-broadcast-machine");
+
+    writeRegistration(dirs, { ...makeRegistration("Lead"), role: "orchestrator", team: "Lead" });
+    writeRegistration(dirs, { ...makeRegistration("worker-1"), role: "subagent", team: "Lead" });
+    writeRegistration(dirs, { ...makeRegistration("OtherLead"), role: "orchestrator", team: "OtherLead" });
+    writeRegistration(dirs, { ...makeRegistration("legacy-worker"), role: "subagent" });
+
+    const result = sendBroadcast(dirs, "Lead", "build lock held", false, { scope: "machine" });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.scope).toBe("machine");
+    expect(result.delivered).toEqual(["legacy-worker", "OtherLead", "worker-1"]);
+
+    const file = fs.readdirSync(path.join(dirs.inbox, "OtherLead")).find((name) => name.endsWith(".json"));
+    const delivered = JSON.parse(fs.readFileSync(path.join(dirs.inbox, "OtherLead", file!), "utf-8")) as InboxMessage;
+    expect(delivered.scope).toBe("machine");
+    expect(delivered.fromTeam).toBe("Lead");
+  });
+
+  test("sendBroadcast with nobody else in the team says how to reach the machine", () => {
+    const dirs = makeDirs("collab-store-broadcast-alone");
+
+    writeRegistration(dirs, { ...makeRegistration("Lead"), role: "orchestrator", team: "Lead" });
+    writeRegistration(dirs, { ...makeRegistration("OtherLead"), role: "orchestrator", team: "OtherLead" });
+
+    const result = sendBroadcast(dirs, "Lead", "anyone?");
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected no recipients");
+    expect(result.error).toContain('scope: "machine"');
+    expect(fs.existsSync(path.join(dirs.inbox, "OtherLead"))).toBe(false);
+  });
+
   test("sendBroadcast reports per-recipient failures and still appends one broadcast log event", () => {
     const dirs = makeDirs("collab-store-send-broadcast");
 
-    writeRegistration(dirs, makeRegistration("BlockedAgent"));
-    writeRegistration(dirs, makeRegistration("ReadyAgent"));
+    writeRegistration(dirs, { ...makeRegistration("BlockedAgent"), team: "SelfAgent" });
+    writeRegistration(dirs, { ...makeRegistration("ReadyAgent"), team: "SelfAgent" });
 
     fs.mkdirSync(dirs.inbox, { recursive: true });
     fs.writeFileSync(path.join(dirs.inbox, "BlockedAgent"), "not-a-directory", "utf-8");

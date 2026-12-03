@@ -121,7 +121,7 @@ Actions:
 - `session` – resolve one subagent run/session record
 - `tail` – read a concise transcript tail for one resolved subagent run/session
 - `send` – send direct message (`to` + `message`, optional `replyTo`, optional `urgent`)
-- `broadcast` – send to all active peers (`message`, optional `urgent`)
+- `broadcast` – send to the active agents of your own team (`message`, optional `urgent`, optional `scope`). A team is a top-level session and every agent spawned under it; several projects can share one bus without hearing each other. `scope: "machine"` reaches every agent on the bus and is delivered to other teams as a notice they should not reply to
 - `feed` – recent global message log (`limit` optional)
 - `thread` – direct-message thread with one peer (`to`, `limit` optional)
 - `reply` – answer a subagent parked on a question (`runId` + `message`); returns as soon as the answer is delivered, and the resumed run's final output (or next question) is posted on completion like any background spawn
